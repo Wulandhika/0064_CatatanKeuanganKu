@@ -1,4 +1,3 @@
-
 package com.example.mytugasakhir.view
 
 import android.util.Patterns
@@ -412,6 +411,8 @@ fun LoginScreen(
 
                                     focusManager.clearFocus()
 
+                                    password = ""
+                                    passwordVisible = false
                                     onRegisterClick()
                                 },
                                 contentPadding =
@@ -443,7 +444,7 @@ fun LoginScreen(
 // ======================================================
 
 @Composable
-private fun MidnightWaveBackground(
+internal fun MidnightWaveBackground(
     modifier: Modifier = Modifier
 ) {
 
@@ -721,7 +722,7 @@ private fun MidnightWaveBackground(
 // ======================================================
 
 @Composable
-private fun FinanceLogo() {
+internal fun FinanceLogo() {
 
     val shape = RoundedCornerShape(24.dp)
 
@@ -878,7 +879,7 @@ private fun FinanceLogo() {
 // ======================================================
 
 @Composable
-private fun PremiumLoginField(
+internal fun PremiumLoginField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -1060,7 +1061,7 @@ private fun PremiumLoginField(
 // ======================================================
 
 @Composable
-private fun PremiumGradientButton(
+internal fun PremiumGradientButton(
     text: String,
     isLoading: Boolean,
     onClick: () -> Unit
@@ -1212,6 +1213,35 @@ private fun LoginIcon(
         val lineWidth = 1.5.dp.toPx()
 
         when (type) {
+            // IKON NAMA PENGGUNA UNTUK REGISTER
+            "name" -> {
+                drawCircle(
+                    color = color,
+                    radius = w * 0.19f,
+                    center = Offset(w * 0.50f, h * 0.27f),
+                    style = Stroke(lineWidth)
+                )
+
+                val person = Path().apply {
+                    moveTo(w * 0.12f, h * 0.90f)
+                    cubicTo(
+                        w * 0.12f, h * 0.48f,
+                        w * 0.88f, h * 0.48f,
+                        w * 0.88f, h * 0.90f
+                    )
+                    close()
+                }
+
+                drawPath(
+                    path = person,
+                    color = color,
+                    style = Stroke(
+                        width = lineWidth,
+                        cap = StrokeCap.Round
+                    )
+                )
+            }
+
 
             // IKON EMAIL
 
