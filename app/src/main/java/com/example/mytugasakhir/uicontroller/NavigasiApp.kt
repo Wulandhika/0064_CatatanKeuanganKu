@@ -18,6 +18,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import com.example.mytugasakhir.CatatanKeuanganApplication
 import com.example.mytugasakhir.network.ApiResult
 import com.example.mytugasakhir.viewmodel.AuthViewModel
+import com.example.mytugasakhir.viewmodel.DashboardViewModel
 import com.example.mytugasakhir.viewmodel.ViewModelFactory
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
@@ -219,51 +220,71 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiDashboard.route) {
-            if (session == null) return@composable
+            val activeSession by container.sessionManager.session
+                .collectAsStateWithLifecycle()
+            val activeUserId = activeSession?.userId
+                ?: return@composable
+
+            val dashboardViewModel: DashboardViewModel =
+                viewModel(factory = factory)
+            val dashboardState by dashboardViewModel.uiState
+                .collectAsStateWithLifecycle()
+
+            LaunchedEffect(activeUserId) {
+                dashboardViewModel.refreshDashboard()
+            }
+
+            // Jangan tampilkan data milik akun lain.
+            val dashboardDto = dashboardState.data?.takeIf {
+                it.user.id.toLongOrNull() == activeUserId
+            }
+
+            val dashboardData = remember(dashboardDto) {
+                dashboardDto?.let { dto ->
+                    runCatching {
+                        DashboardUiData(
+                            userName = dto.user.name,
+                            totalIncome = dto.summary.totalIncome.toBigDecimal(),
+                            totalExpense = dto.summary.totalExpense.toBigDecimal(),
+                            totalBudget = dto.budgets.totalBudget.toBigDecimal(),
+                            usedBudget = dto.budgets.usedBudget.toBigDecimal(),
+                            activeSavingsGoals = dto.savingsGoals.activeGoals,
+                            unpaidBills = dto.bills.unpaidBills,
+                            periodLabel = dto.period.label
+                        )
+                    }.getOrNull()
+                }
+            }
+
+            val dashboardError = dashboardState.errorMessage
+                ?: if (dashboardState.data != null && dashboardData == null) {
+                    "Data dashboard tidak valid."
+                } else null
 
             DashboardScreen(
-                onHomeClick = {},
-
+                data = dashboardData,
+                isLoading = dashboardState.isLoading ||
+                        (dashboardData == null && dashboardError == null),
+                errorMessage = dashboardError,
+                onRetry = dashboardViewModel::refreshDashboard,
+                onHomeClick = dashboardViewModel::refreshDashboard,
                 onTransactionsClick = {
-
-                    navigateMain(
-                        DestinasiTransaksi.route
-                    )
+                    navigateMain(DestinasiTransaksi.route)
                 },
-
                 onPlanClick = {
-
-                    navigateMain(
-                        DestinasiRencana.route
-                    )
+                    navigateMain(DestinasiRencana.route)
                 },
-
                 onProfileClick = {
-
-                    navigateMain(
-                        DestinasiProfil.route
-                    )
+                    navigateMain(DestinasiProfil.route)
                 },
-
                 onBudgetClick = {
-
-                    navigateTo(
-                        DestinasiAnggaran.route
-                    )
+                    navigateTo(DestinasiAnggaran.route)
                 },
-
                 onSavingsClick = {
-
-                    navigateTo(
-                        DestinasiTargetTabungan.route
-                    )
+                    navigateTo(DestinasiTargetTabungan.route)
                 },
-
                 onBillsClick = {
-
-                    navigateTo(
-                        DestinasiTagihan.route
-                    )
+                    navigateTo(DestinasiTagihan.route)
                 }
             )
         }
