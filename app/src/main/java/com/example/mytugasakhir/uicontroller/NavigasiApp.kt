@@ -1,6 +1,24 @@
 package com.example.mytugasakhir.uicontroller
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.currentBackStackEntryAsState
+import com.example.mytugasakhir.CatatanKeuanganApplication
+import com.example.mytugasakhir.network.ApiResult
+import com.example.mytugasakhir.viewmodel.AuthViewModel
+import com.example.mytugasakhir.viewmodel.ViewModelFactory
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -21,6 +39,92 @@ fun NavigasiApp(
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController()
 ) {
+
+    val app = LocalContext.current.applicationContext as CatatanKeuanganApplication
+    val container = app.container
+    val factory = remember(container) { ViewModelFactory(container) }
+    val authViewModel: AuthViewModel = viewModel(factory = factory)
+    val authState by authViewModel.uiState.collectAsStateWithLifecycle()
+    val session by authViewModel.session.collectAsStateWithLifecycle()
+    val userId = session?.userId
+
+    // Verifikasi sesi lokal ke server sebelum membuka halaman pribadi.
+    var verifiedUserId by remember(userId) { mutableStateOf<Long?>(null) }
+    var verificationError by remember(userId) { mutableStateOf<String?>(null) }
+    var retryCount by remember(userId) { mutableIntStateOf(0) }
+
+    LaunchedEffect(userId, authState.isSessionChecking, retryCount) {
+        verifiedUserId = null
+        verificationError = null
+        if (userId != null && !authState.isSessionChecking) {
+            val result = container.profileRepository.getProfile()
+            if (authViewModel.session.value?.userId != userId) return@LaunchedEffect
+            when (result) {
+                is ApiResult.Success -> {
+                    if (result.data?.id?.toLongOrNull() == userId) {
+                        verifiedUserId = userId
+                    } else {
+                        verificationError = "Identitas sesi tidak valid."
+                    }
+                }
+                is ApiResult.Error -> verificationError = result.message
+            }
+        }
+    }
+
+    if (authState.isSessionChecking || (userId != null && verifiedUserId != userId)) {
+        Surface(modifier = modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (verificationError == null) {
+                        CircularProgressIndicator()
+                        Text("Memeriksa sesi pengguna...")
+                    } else {
+                        Text(verificationError.orEmpty())
+                        Button(onClick = { retryCount++ }, enabled = !authState.isLoading) {
+                            Text("Coba lagi")
+                        }
+                        TextButton(onClick = authViewModel::logout, enabled = !authState.isLoading) {
+                            Text("Keluar dari akun")
+                        }
+                        authState.errorMessage?.let { Text(it) }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val route = backStackEntry?.destination?.route
+
+    fun replaceRoot(destination: String) {
+        navController.navigate(destination) {
+            popUpTo(navController.graph.id) { inclusive = true }
+            launchSingleTop = true
+        }
+    }
+
+    // Bersihkan back stack ketika login/logout atau sesi berakhir.
+    LaunchedEffect(userId, route, authState.isRegisterSuccess) {
+        if (route == null || route == DestinasiSplash.route) return@LaunchedEffect
+        val publicRoute = route == DestinasiLogin.route || route == DestinasiRegister.route
+        when {
+            userId != null && publicRoute -> {
+                authViewModel.resetAuthStatus()
+                replaceRoot(DestinasiDashboard.route)
+            }
+            userId == null && !publicRoute -> {
+                authViewModel.resetAuthStatus()
+                replaceRoot(DestinasiLogin.route)
+            }
+            userId == null && route == DestinasiRegister.route && authState.isRegisterSuccess -> {
+                authViewModel.resetAuthStatus()
+                replaceRoot(DestinasiLogin.route)
+            }
+        }
+    }
 
     // ==================================================
     // FUNGSI NAVIGASI
@@ -49,17 +153,6 @@ fun NavigasiApp(
         }
     }
 
-    fun navigateToLogin() {
-
-        navController.navigate(DestinasiLogin.route) {
-
-            popUpTo(navController.graph.id) {
-                inclusive = true
-            }
-
-            launchSingleTop = true
-        }
-    }
 
     // ==================================================
     // NAVHOST
@@ -76,67 +169,47 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiSplash.route) {
-
             SplashScreen(
-                isSessionChecking = false,
-
+                isSessionChecking = authState.isSessionChecking,
                 onSplashFinished = {
-
-                    navController.navigate(
+                    val destination = if (authViewModel.session.value != null) {
+                        DestinasiDashboard.route
+                    } else {
                         DestinasiLogin.route
-                    ) {
+                    }
+                    replaceRoot(destination)
+                }
+            )
+        }
 
-                        popUpTo(DestinasiSplash.route) {
-                            inclusive = true
-                        }
-
-                        launchSingleTop = true
+        composable(DestinasiLogin.route) {
+            if (session != null) return@composable
+            LoginScreen(
+                backendReady = true,
+                isLoading = authState.isLoading,
+                serverError = authState.errorMessage,
+                onLogin = authViewModel::login,
+                onRegisterClick = {
+                    if (!authState.isLoading) {
+                        authViewModel.resetAuthStatus()
+                        navigateTo(DestinasiRegister.route)
                     }
                 }
             )
         }
 
-        // ==============================================
-        // LOGIN
-        // ==============================================
-
-        composable(DestinasiLogin.route) {
-
-            LoginScreen(
-                backendReady = false,
-
-                onLogin = { _, _ ->
-
-                    // Login akan dihubungkan
-                    // dengan AuthViewModel.
-                },
-
-                onRegisterClick = {
-
-                    navigateTo(
-                        DestinasiRegister.route
-                    )
-                }
-            )
-        }
-
-        // ==============================================
-        // REGISTER
-        // ==============================================
-
         composable(DestinasiRegister.route) {
-
+            if (session != null) return@composable
             RegisterScreen(
-                backendReady = false,
-
-                onRegister = { _, _, _ ->
-
-                    // Register akan dihubungkan
-                    // dengan AuthViewModel.
-                },
-
+                backendReady = true,
+                isLoading = authState.isLoading,
+                serverError = authState.errorMessage,
+                onRegister = authViewModel::register,
                 onLoginClick = {
-                    navigateBack()
+                    if (!authState.isLoading) {
+                        authViewModel.resetAuthStatus()
+                        navigateBack()
+                    }
                 }
             )
         }
@@ -146,6 +219,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiDashboard.route) {
+            if (session == null) return@composable
 
             DashboardScreen(
                 onHomeClick = {},
@@ -199,6 +273,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiRencana.route) {
+            if (session == null) return@composable
 
             RencanaScreen(
                 onSavingsClick = {
@@ -264,6 +339,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiTransaksi.route) {
+            if (session == null) return@composable
 
             TransaksiScreen(
                 onAddClick = {
@@ -317,6 +393,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiTambahTransaksi.route) {
+            if (session == null) return@composable
 
             TambahTransaksiScreen(
                 backendReady = false,
@@ -351,27 +428,24 @@ fun NavigasiApp(
             )
 
         ) { backStackEntry ->
+            if (session == null) return@composable
 
             val transactionId =
                 backStackEntry.arguments?.getLong(
                     DestinasiDetailTransaksi.idArg
                 ) ?: return@composable
 
-            DetailTransaksiScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onEditClick = {
-
-                    navigateTo(
-                        DestinasiEditTransaksi
-                            .createRoute(transactionId)
-                    )
+            // Sementara: fungsi detail asli belum ditemukan oleh compiler.
+            Column(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("Detail transaksi belum tersedia.")
+                TextButton(onClick = { navigateBack() }) {
+                    Text("Kembali")
                 }
-            )
+            }
         }
 
         // ==============================================
@@ -391,6 +465,7 @@ fun NavigasiApp(
             )
 
         ) {
+            if (session == null) return@composable
 
             EditTransaksiScreen(
                 backendReady = false,
@@ -413,6 +488,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiKategori.route) {
+            if (session == null) return@composable
 
             KategoriScreen(
                 backendReady = false,
@@ -451,6 +527,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiTambahKategori.route) {
+            if (session == null) return@composable
 
             TambahKategoriScreen(
                 backendReady = false,
@@ -478,6 +555,7 @@ fun NavigasiApp(
             )
 
         ) { backStackEntry ->
+            if (session == null) return@composable
 
             val categoryId =
                 backStackEntry.arguments?.getLong(
@@ -518,6 +596,7 @@ fun NavigasiApp(
             )
 
         ) {
+            if (session == null) return@composable
 
             EditKategoriScreen(
                 backendReady = false,
@@ -533,6 +612,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiTargetTabungan.route) {
+            if (session == null) return@composable
 
             TargetTabunganScreen(
                 backendReady = false,
@@ -571,6 +651,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiTambahTargetTabungan.route) {
+            if (session == null) return@composable
 
             TambahTargetTabunganScreen(
                 backendReady = false,
@@ -599,6 +680,7 @@ fun NavigasiApp(
             )
 
         ) { backStackEntry ->
+            if (session == null) return@composable
 
             val goalId =
                 backStackEntry.arguments?.getLong(
@@ -640,6 +722,7 @@ fun NavigasiApp(
             )
 
         ) {
+            if (session == null) return@composable
 
             EditTargetTabunganScreen(
                 backendReady = false,
@@ -655,6 +738,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiAnggaran.route) {
+            if (session == null) return@composable
 
             AnggaranScreen(
                 backendReady = false,
@@ -712,6 +796,7 @@ fun NavigasiApp(
             )
 
         ) { backStackEntry ->
+            if (session == null) return@composable
 
             val currentPeriod = YearMonth.now()
 
@@ -762,6 +847,7 @@ fun NavigasiApp(
             )
 
         ) { backStackEntry ->
+            if (session == null) return@composable
 
             val budgetId =
                 backStackEntry.arguments?.getLong(
@@ -802,6 +888,7 @@ fun NavigasiApp(
             )
 
         ) {
+            if (session == null) return@composable
 
             EditAnggaranScreen(
                 backendReady = false,
@@ -824,6 +911,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiTagihan.route) {
+            if (session == null) return@composable
 
             TagihanScreen(
                 backendReady = false,
@@ -862,6 +950,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiTambahTagihan.route) {
+            if (session == null) return@composable
 
             TambahTagihanScreen(
                 backendReady = false,
@@ -889,6 +978,7 @@ fun NavigasiApp(
             )
 
         ) { backStackEntry ->
+            if (session == null) return@composable
 
             val billId =
                 backStackEntry.arguments?.getLong(
@@ -929,6 +1019,7 @@ fun NavigasiApp(
             )
 
         ) {
+            if (session == null) return@composable
 
             EditTagihanScreen(
                 backendReady = false,
@@ -944,6 +1035,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiProfil.route) {
+            if (session == null) return@composable
 
             ProfilScreen(
                 onEditClick = {
@@ -953,14 +1045,9 @@ fun NavigasiApp(
                     )
                 },
 
-                onLogoutClick = {
-
-                    // Logout sebenarnya akan dihubungkan
-                    // dengan SessionManager dan AuthViewModel.
-                    // Jangan dianggap sebagai pencabutan token.
-
-                    navigateToLogin()
-                },
+                isLoggingOut = authState.isLoading,
+                errorMessage = authState.errorMessage,
+                onLogoutClick = authViewModel::logout,
 
                 onHomeClick = {
 
@@ -990,6 +1077,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiEditProfil.route) {
+            if (session == null) return@composable
 
             EditProfilScreen(
                 backendReady = false,
@@ -1005,6 +1093,7 @@ fun NavigasiApp(
         // ==============================================
 
         composable(DestinasiLaporan.route) {
+            if (session == null) return@composable
 
             LaporanScreen(
                 backendReady = false,
@@ -1016,3 +1105,4 @@ fun NavigasiApp(
         }
     }
 }
+
