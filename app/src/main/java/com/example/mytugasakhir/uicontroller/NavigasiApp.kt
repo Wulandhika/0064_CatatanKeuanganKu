@@ -13,6 +13,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.example.mytugasakhir.network.dto.CategoryDto
+import com.example.mytugasakhir.viewmodel.CategoryViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.example.mytugasakhir.CatatanKeuanganApplication
@@ -508,122 +511,147 @@ fun NavigasiApp(
         // DAFTAR KATEGORI
         // ==============================================
 
-        composable(DestinasiKategori.route) {
-            if (session == null) return@composable
-
+        composable(DestinasiKategori.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: CategoryViewModel = viewModel(
+                viewModelStoreOwner = entry,
+                key = "category-list-$ownerId", factory = factory
+            )
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(ownerId) {
+                vm.loadCategories(query = "", type = null)
+                onPauseOrDispose { }
+            }
             KategoriScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onAddClick = {
-
-                    navigateTo(
-                        DestinasiTambahKategori.route
-                    )
-                },
-
-                onDetailClick = { id ->
-
-                    navigateTo(
-                        DestinasiDetailKategori
-                            .createRoute(id)
-                    )
-                },
-
-                onEditClick = { id ->
-
-                    navigateTo(
-                        DestinasiEditKategori
-                            .createRoute(id)
-                    )
-                }
+                categories = state.categories.mapNotNull { it.toOwnedCategory(ownerId) },
+                isLoading = state.isLoading,
+                isDeleting = state.isDeleting,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { navigateBack() },
+                onAddClick = { navigateTo(DestinasiTambahKategori.route) },
+                onDetailClick = { navigateTo(DestinasiDetailKategori.createRoute(it)) },
+                onEditClick = { navigateTo(DestinasiEditKategori.createRoute(it)) },
+                onDeleteClick = { vm.deleteCategory(it) },
+                onRetry = { vm.refreshCategories() }
             )
         }
 
-        // ==============================================
         // TAMBAH KATEGORI
-        // ==============================================
-
-        composable(DestinasiTambahKategori.route) {
-            if (session == null) return@composable
-
-            TambahKategoriScreen(
-                backendReady = false,
-
-                onBackClick = {
+        composable(DestinasiTambahKategori.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: CategoryViewModel = viewModel(
+                viewModelStoreOwner = entry,
+                key = "category-create-$ownerId", factory = factory
+            )
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(ownerId) {
+                vm.loadCategories(query = "", type = null)
+                onPauseOrDispose { }
+            }
+            LaunchedEffect(state.isCreateSuccess, state.isSaving, route) {
+                if (state.isCreateSuccess && !state.isSaving &&
+                    navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
                     navigateBack()
                 }
+            }
+            TambahKategoriScreen(
+                categories = state.categories.mapNotNull { it.toOwnedCategory(ownerId) },
+                isLoading = state.isLoading,
+                isSaving = state.isSaving,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { if (!state.isSaving) navigateBack() },
+                onSaveClick = { vm.createCategory(it.name, it.type) }
             )
         }
 
-        // ==============================================
         // DETAIL KATEGORI
-        // ==============================================
-
         composable(
             route = DestinasiDetailKategori.routeWithArgs,
-
-            arguments = listOf(
-
-                navArgument(
-                    DestinasiDetailKategori.idArg
-                ) {
-                    type = NavType.LongType
-                }
+            arguments = listOf(navArgument(DestinasiDetailKategori.idArg) {
+                type = NavType.LongType
+            })
+        ) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val categoryId = entry.arguments?.getLong(DestinasiDetailKategori.idArg)
+                ?: return@composable
+            val vm: CategoryViewModel = viewModel(
+                viewModelStoreOwner = entry,
+                key = "category-detail-$ownerId-$categoryId", factory = factory
             )
-
-        ) { backStackEntry ->
-            if (session == null) return@composable
-
-            val categoryId =
-                backStackEntry.arguments?.getLong(
-                    DestinasiDetailKategori.idArg
-                ) ?: return@composable
-
-            DetailKategoriScreen(
-                backendReady = false,
-
-                onBackClick = {
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(ownerId, categoryId) {
+                vm.loadCategoryDetail(categoryId)
+                onPauseOrDispose { }
+            }
+            LaunchedEffect(state.isDeleteSuccess, state.isDeleting, route) {
+                if (state.isDeleteSuccess && !state.isDeleting &&
+                    navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
                     navigateBack()
-                },
-
-                onEditClick = {
-
-                    navigateTo(
-                        DestinasiEditKategori
-                            .createRoute(categoryId)
-                    )
                 }
+            }
+            val category = state.selectedCategory?.toOwnedCategory(ownerId)
+                ?.takeIf { it.id == categoryId }
+            DetailKategoriScreen(
+                category = category,
+                isLoading = state.isDetailLoading,
+                isDeleting = state.isDeleting,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { if (!state.isDeleting) navigateBack() },
+                onEditClick = { navigateTo(DestinasiEditKategori.createRoute(it)) },
+                onDeleteClick = { vm.deleteCategory(it) },
+                onRetry = { vm.loadCategoryDetail(categoryId) }
             )
         }
 
-        // ==============================================
         // EDIT KATEGORI
-        // ==============================================
-
         composable(
             route = DestinasiEditKategori.routeWithArgs,
-
-            arguments = listOf(
-
-                navArgument(
-                    DestinasiEditKategori.idArg
-                ) {
-                    type = NavType.LongType
-                }
+            arguments = listOf(navArgument(DestinasiEditKategori.idArg) {
+                type = NavType.LongType
+            })
+        ) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val categoryId = entry.arguments?.getLong(DestinasiEditKategori.idArg)
+                ?: return@composable
+            val vm: CategoryViewModel = viewModel(
+                viewModelStoreOwner = entry,
+                key = "category-edit-$ownerId-$categoryId", factory = factory
             )
-
-        ) {
-            if (session == null) return@composable
-
-            EditKategoriScreen(
-                backendReady = false,
-
-                onBackClick = {
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(ownerId, categoryId) {
+                vm.loadCategories(query = "", type = null)
+                vm.loadCategoryDetail(categoryId)
+                onPauseOrDispose { }
+            }
+            LaunchedEffect(state.isUpdateSuccess, state.isSaving, route) {
+                if (state.isUpdateSuccess && !state.isSaving &&
+                    navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
                     navigateBack()
+                }
+            }
+            val category = state.selectedCategory?.toOwnedCategory(ownerId)
+                ?.takeIf { it.id == categoryId }
+            EditKategoriScreen(
+                category = category,
+                categories = state.categories.mapNotNull { it.toOwnedCategory(ownerId) },
+                isLoading = state.isLoading || state.isDetailLoading,
+                isSaving = state.isSaving,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { if (!state.isSaving) navigateBack() },
+                onUpdateClick = { id, form -> vm.updateCategory(id, form.name, form.type) },
+                onRetry = {
+                    vm.loadCategories(query = "", type = null)
+                    vm.loadCategoryDetail(categoryId)
                 }
             )
         }
@@ -1127,3 +1155,16 @@ fun NavigasiApp(
     }
 }
 
+
+// Hanya petakan kategori milik akun yang sedang aktif.
+private fun CategoryDto.toOwnedCategory(ownerId: Long): CategoryUiItem? {
+    if (userId.toLongOrNull() != ownerId) return null
+    val categoryId = id.toLongOrNull()?.takeIf { it > 0L } ?: return null
+    if (type != "income" && type != "expense") return null
+    return CategoryUiItem(
+        id = categoryId,
+        name = name,
+        type = type,
+        isUsed = isUsed
+    )
+}
