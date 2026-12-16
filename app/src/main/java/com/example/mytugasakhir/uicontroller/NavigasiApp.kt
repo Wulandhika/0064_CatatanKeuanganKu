@@ -15,6 +15,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.mytugasakhir.network.dto.CategoryDto
+import com.example.mytugasakhir.network.dto.TransactionDto
+import com.example.mytugasakhir.viewmodel.TransactionViewModel
 import com.example.mytugasakhir.viewmodel.CategoryViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -362,155 +364,145 @@ fun NavigasiApp(
         // DAFTAR TRANSAKSI
         // ==============================================
 
-        composable(DestinasiTransaksi.route) {
-            if (session == null) return@composable
-
+        composable(DestinasiTransaksi.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: TransactionViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tx-list-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(ownerId) {
+                vm.resetFilters()
+                onPauseOrDispose { }
+            }
             TransaksiScreen(
-                onAddClick = {
-
-                    navigateTo(
-                        DestinasiTambahTransaksi.route
-                    )
-                },
-
-                onDetailClick = { id ->
-
-                    navigateTo(
-                        DestinasiDetailTransaksi
-                            .createRoute(id)
-                    )
-                },
-
-                onEditClick = { id ->
-
-                    navigateTo(
-                        DestinasiEditTransaksi
-                            .createRoute(id)
-                    )
-                },
-
-                onHomeClick = {
-
-                    navigateMain(
-                        DestinasiDashboard.route
-                    )
-                },
-
-                onPlanClick = {
-
-                    navigateMain(
-                        DestinasiRencana.route
-                    )
-                },
-
-                onProfileClick = {
-
-                    navigateMain(
-                        DestinasiProfil.route
-                    )
-                }
+                transactions = state.transactions.mapNotNull { it.toOwnedTransaction(ownerId) },
+                isLoading = state.isLoading,
+                errorMessage = state.errorMessage,
+                onRetry = { vm.refreshTransactions() },
+                onAddClick = { navigateTo(DestinasiTambahTransaksi.route) },
+                onDetailClick = { navigateTo(DestinasiDetailTransaksi.createRoute(it)) },
+                onEditClick = { navigateTo(DestinasiEditTransaksi.createRoute(it)) },
+                onDeleteClick = { vm.deleteTransaction(it) },
+                onHomeClick = { navigateMain(DestinasiDashboard.route) },
+                onPlanClick = { navigateMain(DestinasiRencana.route) },
+                onProfileClick = { navigateMain(DestinasiProfil.route) }
             )
         }
 
-        // ==============================================
         // TAMBAH TRANSAKSI
-        // ==============================================
-
-        composable(DestinasiTambahTransaksi.route) {
-            if (session == null) return@composable
-
-            TambahTransaksiScreen(
-                backendReady = false,
-
-                onBackClick = {
+        composable(DestinasiTambahTransaksi.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: TransactionViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tx-create-$ownerId", factory = factory)
+            val categoryVm: CategoryViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tx-create-categories-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val categoryState by categoryVm.uiState.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(ownerId) {
+                categoryVm.loadCategories(query = "", type = null)
+                onPauseOrDispose { }
+            }
+            LaunchedEffect(state.isCreateSuccess, state.isSaving, route) {
+                if (state.isCreateSuccess && !state.isSaving &&
+                    navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
                     navigateBack()
-                },
-
-                onCategoryClick = {
-
-                    navigateTo(
-                        DestinasiKategori.route
-                    )
-                }
-            )
-        }
-
-        // ==============================================
-        // DETAIL TRANSAKSI
-        // ==============================================
-
-        composable(
-            route = DestinasiDetailTransaksi.routeWithArgs,
-
-            arguments = listOf(
-
-                navArgument(
-                    DestinasiDetailTransaksi.idArg
-                ) {
-                    type = NavType.LongType
-                }
-            )
-
-        ) { backStackEntry ->
-            if (session == null) return@composable
-
-            val transactionId =
-                backStackEntry.arguments?.getLong(
-                    DestinasiDetailTransaksi.idArg
-                ) ?: return@composable
-
-            // Sementara: fungsi detail asli belum ditemukan oleh compiler.
-            Column(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("Detail transaksi belum tersedia.")
-                TextButton(onClick = { navigateBack() }) {
-                    Text("Kembali")
                 }
             }
+            TambahTransaksiScreen(
+                categories = categoryState.categories.mapNotNull { it.toTransactionOption(ownerId) },
+                isLoading = categoryState.isLoading,
+                isSaving = state.isSaving,
+                errorMessage = state.errorMessage ?: categoryState.errorMessage,
+                backendReady = true,
+                onBackClick = { if (!state.isSaving) navigateBack() },
+                onSaveClick = { vm.createTransaction(it.categoryId, it.amount, it.date, it.description) },
+                onCategoryClick = { if (!state.isSaving) navigateTo(DestinasiKategori.route) },
+                onRetry = { categoryVm.loadCategories(query = "", type = null) }
+            )
         }
 
-        // ==============================================
-        // EDIT TRANSAKSI
-        // ==============================================
+        // DETAIL TRANSAKSI
+        composable(
+            route = DestinasiDetailTransaksi.routeWithArgs,
+            arguments = listOf(navArgument(DestinasiDetailTransaksi.idArg) { type = NavType.LongType })
+        ) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val transactionId = entry.arguments?.getLong(DestinasiDetailTransaksi.idArg)
+                ?: return@composable
+            val vm: TransactionViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tx-detail-$ownerId-$transactionId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(ownerId, transactionId) {
+                vm.loadTransactionDetail(transactionId)
+                onPauseOrDispose { }
+            }
+            LaunchedEffect(state.isDeleteSuccess, state.isDeleting, route) {
+                if (state.isDeleteSuccess && !state.isDeleting &&
+                    navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
+                    navigateBack()
+                }
+            }
+            DetailTransaksiScreen(
+                transaction = state.selectedTransaction?.toOwnedTransaction(ownerId)?.takeIf { it.id == transactionId },
+                isLoading = state.isDetailLoading,
+                isDeleting = state.isDeleting,
+                errorMessage = state.errorMessage,
+                backendReady = true,
+                onBackClick = { if (!state.isDeleting) navigateBack() },
+                onEditClick = { navigateTo(DestinasiEditTransaksi.createRoute(transactionId)) },
+                onDeleteClick = { vm.deleteTransaction(transactionId) },
+                onRetry = { vm.loadTransactionDetail(transactionId) }
+            )
+        }
 
+        // EDIT TRANSAKSI
         composable(
             route = DestinasiEditTransaksi.routeWithArgs,
-
-            arguments = listOf(
-
-                navArgument(
-                    DestinasiEditTransaksi.idArg
-                ) {
-                    type = NavType.LongType
-                }
-            )
-
-        ) {
-            if (session == null) return@composable
-
-            EditTransaksiScreen(
-                backendReady = false,
-
-                onBackClick = {
+            arguments = listOf(navArgument(DestinasiEditTransaksi.idArg) { type = NavType.LongType })
+        ) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val transactionId = entry.arguments?.getLong(DestinasiEditTransaksi.idArg)
+                ?: return@composable
+            val vm: TransactionViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tx-edit-$ownerId-$transactionId", factory = factory)
+            val categoryVm: CategoryViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tx-edit-categories-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val categoryState by categoryVm.uiState.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(ownerId, transactionId) {
+                categoryVm.loadCategories(query = "", type = null)
+                if (vm.uiState.value.selectedTransaction == null) vm.loadTransactionDetail(transactionId)
+                onPauseOrDispose { }
+            }
+            LaunchedEffect(state.isUpdateSuccess, state.isSaving, route) {
+                if (state.isUpdateSuccess && !state.isSaving &&
+                    navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
                     navigateBack()
-                },
-
-                onCategoryClick = {
-
-                    navigateTo(
-                        DestinasiKategori.route
-                    )
+                }
+            }
+            EditTransaksiScreen(
+                transaction = state.selectedTransaction?.toOwnedTransaction(ownerId)?.takeIf { it.id == transactionId },
+                categories = categoryState.categories.mapNotNull { it.toTransactionOption(ownerId) },
+                isLoading = state.isDetailLoading || categoryState.isLoading,
+                isSaving = state.isSaving,
+                errorMessage = state.errorMessage ?: categoryState.errorMessage,
+                backendReady = true,
+                onBackClick = { if (!state.isSaving) navigateBack() },
+                onUpdateClick = { id, form -> vm.updateTransaction(id, form.categoryId, form.amount, form.date, form.description) },
+                onCategoryClick = { if (!state.isSaving) navigateTo(DestinasiKategori.route) },
+                onRetry = {
+                    categoryVm.loadCategories(query = "", type = null)
+                    vm.loadTransactionDetail(transactionId)
                 }
             )
         }
 
-        // ==============================================
         // DAFTAR KATEGORI
-        // ==============================================
-
         composable(DestinasiKategori.route) { entry ->
             val ownerId = session?.userId ?: return@composable
             val vm: CategoryViewModel = viewModel(
@@ -1167,4 +1159,19 @@ private fun CategoryDto.toOwnedCategory(ownerId: Long): CategoryUiItem? {
         type = type,
         isUsed = isUsed
     )
+}
+
+private fun CategoryDto.toTransactionOption(ownerId: Long): TransactionCategoryOption? {
+    val category = toOwnedCategory(ownerId) ?: return null
+    return TransactionCategoryOption(category.id, category.name, category.type)
+}
+
+private fun TransactionDto.toOwnedTransaction(ownerId: Long): TransactionUiItem? {
+    if (userId.toLongOrNull() != ownerId) return null
+    val txId = id.toLongOrNull()?.takeIf { it > 0L } ?: return null
+    val catId = categoryId.toLongOrNull()?.takeIf { it > 0L } ?: return null
+    val nominal = amount.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return null
+    if (type !in listOf("income", "expense")) return null
+    return TransactionUiItem(txId, catId, categoryName, type, nominal,
+        transactionDate, description.orEmpty())
 }
