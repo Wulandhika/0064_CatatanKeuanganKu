@@ -52,7 +52,8 @@ data class SavingsGoalUiItem(
     val id: Long,
     val name: String,
     val targetAmount: BigDecimal,
-    val savedAmount: BigDecimal = BigDecimal.ZERO
+    val savedAmount: BigDecimal = BigDecimal.ZERO,
+    val targetDate: String? = null
 ) {
 
     val isCompleted: Boolean

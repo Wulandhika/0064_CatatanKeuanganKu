@@ -604,6 +604,13 @@ private fun BillDetailInformation(
     ) {
 
         BillDetailRow(
+            label = "Catatan",
+            value = bill.notes?.takeIf { it.isNotBlank() } ?: "Tidak ada catatan",
+            valueColor = Color.White
+        )
+        HorizontalDivider(color = BTDBorder)
+
+        BillDetailRow(
             label = "Jatuh Tempo",
             value = formatBillDate(bill.dueDate),
 

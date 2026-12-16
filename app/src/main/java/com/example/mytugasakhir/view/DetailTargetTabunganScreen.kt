@@ -1,4 +1,3 @@
-
 package com.example.mytugasakhir.view
 
 import androidx.compose.foundation.BorderStroke
@@ -637,6 +636,13 @@ private fun SavingsDetailInformation(
             .border(1.dp, SDBorder, shape)
             .padding(horizontal = 16.dp)
     ) {
+
+        SavingsDetailRow(
+            label = "Tanggal Target",
+            value = goal.targetDate ?: "Tidak ditentukan",
+            valueColor = Color.White
+        )
+        HorizontalDivider(color = SDBorder)
 
         SavingsDetailRow(
             label = "Nominal Target",

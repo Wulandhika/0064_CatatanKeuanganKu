@@ -52,7 +52,8 @@ data class BillUiItem(
     val name: String,
     val amount: BigDecimal,
     val dueDate: String,
-    val status: String = "belum_lunas"
+    val status: String = "belum_lunas",
+    val notes: String? = null
 ) {
 
     val isPaid: Boolean

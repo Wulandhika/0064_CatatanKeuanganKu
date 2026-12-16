@@ -449,17 +449,11 @@ class LocalPhotoManager(context: Context) {
                 inJustDecodeBounds = true
             }
 
-        resolver.openInputStream(uri)?.use { stream ->
-
-            BitmapFactory.decodeStream(
-                stream,
-                null,
-                boundsOptions
-            )
-
-        } ?: throw IOException(
-            "Foto tidak dapat dibuka."
-        )
+        val boundsStream = resolver.openInputStream(uri)
+            ?: throw IOException("Foto tidak dapat dibuka.")
+        boundsStream.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOptions)
+        }
 
         val width = boundsOptions.outWidth
         val height = boundsOptions.outHeight

@@ -52,7 +52,8 @@ data class SavingsGoalFormData(
     val targetAmount: BigDecimal,
     val savedAmount: BigDecimal,
     val photoUri: String? = null,
-    val removeExistingPhoto: Boolean = false
+    val removeExistingPhoto: Boolean = false,
+    val targetDate: String? = null
 )
 
 
@@ -130,6 +131,8 @@ internal fun SavingsGoalFormScreen(
                 ?: "0"
         )
     }
+
+    var targetDate by rememberSaveable(goalKey) { mutableStateOf(initialGoal?.targetDate.orEmpty()) }
 
     var photoUri by rememberSaveable(goalKey) {
 
@@ -299,7 +302,8 @@ internal fun SavingsGoalFormScreen(
                 targetAmount = finalTarget,
                 savedAmount = finalSaved,
                 photoUri = photoUri,
-                removeExistingPhoto = removeExistingPhoto
+                removeExistingPhoto = removeExistingPhoto,
+                targetDate = targetDate.trim().takeIf { it.isNotEmpty() }
             )
         )
     }
@@ -529,6 +533,17 @@ internal fun SavingsGoalFormScreen(
 
             Spacer(Modifier.height(20.dp))
 
+
+            OutlinedTextField(
+                value = targetDate,
+                onValueChange = { if (it.length <= 10) targetDate = it },
+                label = { Text("Tanggal Target (Opsional)") },
+                placeholder = { Text("YYYY-MM-DD") },
+                enabled = formEnabled,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(20.dp))
 
             // ==========================================
             // NOMINAL TERKUMPUL

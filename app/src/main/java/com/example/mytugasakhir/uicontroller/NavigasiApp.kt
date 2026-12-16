@@ -35,6 +35,26 @@ import androidx.navigation.navArgument
 import com.example.mytugasakhir.uicontroller.route.*
 import com.example.mytugasakhir.view.*
 import java.time.YearMonth
+import android.net.Uri
+import android.graphics.Bitmap
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
+import com.example.mytugasakhir.utils.LocalPhotoManager
+import com.example.mytugasakhir.utils.ReportFileManager
+import com.example.mytugasakhir.network.dto.SavingsGoalDto
+import com.example.mytugasakhir.network.dto.BudgetDto
+import com.example.mytugasakhir.network.dto.BillDto
+import com.example.mytugasakhir.network.dto.ProfileDto
+import com.example.mytugasakhir.viewmodel.SavingsGoalViewModel
+import com.example.mytugasakhir.viewmodel.BudgetViewModel
+import com.example.mytugasakhir.viewmodel.BillViewModel
+import com.example.mytugasakhir.viewmodel.ProfileViewModel
+import com.example.mytugasakhir.viewmodel.ReportViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 // ======================================================
 // NAVIGASI UTAMA CATATANKEUANGANKU
@@ -235,8 +255,9 @@ fun NavigasiApp(
             val dashboardState by dashboardViewModel.uiState
                 .collectAsStateWithLifecycle()
 
-            LaunchedEffect(activeUserId) {
+            LifecycleResumeEffect(activeUserId) {
                 dashboardViewModel.refreshDashboard()
+                onPauseOrDispose { }
             }
 
             // Jangan tampilkan data milik akun lain.
@@ -652,496 +673,641 @@ fun NavigasiApp(
         // DAFTAR TARGET TABUNGAN
         // ==============================================
 
-        composable(DestinasiTargetTabungan.route) {
-            if (session == null) return@composable
+        composable(DestinasiTargetTabungan.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: SavingsGoalViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "targettabungan-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val photoManager = remember(ownerId) { LocalPhotoManager(app) }
+            var deletedGoalId by remember(ownerId) { mutableStateOf<Long?>(null) }
+            var photoVersion by remember(ownerId) { mutableIntStateOf(0) }
+
+            LifecycleResumeEffect(ownerId) {
+                photoVersion++
+                vm.loadSavingsGoals(query = "")
+                onPauseOrDispose { }
+            }
+
+            LaunchedEffect(state.isDeleteSuccess, state.isDeleting) {
+                if (state.isDeleteSuccess && !state.isDeleting) {
+                    deletedGoalId?.let { id ->
+                        try { photoManager.deleteSavingsPhoto(ownerId, id) }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { }
+                    }
+                    deletedGoalId = null
+                    vm.resetActionStatus()
+                }
+            }
 
             TargetTabunganScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onAddClick = {
-
-                    navigateTo(
-                        DestinasiTambahTargetTabungan.route
-                    )
-                },
-
-                onDetailClick = { id ->
-
-                    navigateTo(
-                        DestinasiDetailTargetTabungan
-                            .createRoute(id)
-                    )
-                },
-
-                onEditClick = { id ->
-
-                    navigateTo(
-                        DestinasiEditTargetTabungan
-                            .createRoute(id)
-                    )
-                }
+                goals = state.goals.mapNotNull { it.toOwnedGoal(ownerId) },
+                isLoading = state.isLoading,
+                isDeleting = state.isDeleting,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                photoProvider = { id -> LocalPhotoPainter(ownerId, id to photoVersion) { photoManager.getSavingsPhoto(ownerId, id)?.let { photoManager.loadPhoto(it) } } },
+                onBackClick = { if (!state.isDeleting) navigateBack() },
+                onAddClick = { navigateTo(DestinasiTambahTargetTabungan.route) },
+                onDetailClick = { navigateTo(DestinasiDetailTargetTabungan.createRoute(it)) },
+                onEditClick = { navigateTo(DestinasiEditTargetTabungan.createRoute(it)) },
+                onDeleteClick = { id -> if (!state.isDeleting) { deletedGoalId = id; vm.deleteSavingsGoal(id) } },
+                onRetry = vm::refreshSavingsGoals
             )
         }
 
-        // ==============================================
-        // TAMBAH TARGET TABUNGAN
-        // ==============================================
+        composable(DestinasiTambahTargetTabungan.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: SavingsGoalViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tambahtargettabungan-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val photoManager = remember(ownerId) { LocalPhotoManager(app) }
+            var photoError by remember(ownerId) { mutableStateOf<String?>(null) }
+            var photoBusy by remember(ownerId) { mutableStateOf(false) }
+            var pending by remember(ownerId) { mutableStateOf<SavingsGoalFormData?>(null) }
 
-        composable(DestinasiTambahTargetTabungan.route) {
-            if (session == null) return@composable
+            val savedId = state.selectedGoal?.toOwnedGoal(ownerId)?.id
+            LaunchedEffect(state.isCreateSuccess, state.isSaving, savedId, route) {
+                if (state.isCreateSuccess && !state.isSaving && savedId != null &&
+                    navController.currentBackStackEntry == entry && container.sessionManager.session.value?.userId == ownerId) {
+                    photoBusy = true
+                    try {
+                        pending?.let { form ->
+                            if (form.photoUri != null) photoManager.saveSavingsPhoto(ownerId, savedId, Uri.parse(form.photoUri))
+                            else if (form.removeExistingPhoto) photoManager.deleteSavingsPhoto(ownerId, savedId)
+                        }
+                        vm.resetActionStatus()
+                        if (container.sessionManager.session.value?.userId == ownerId) navigateBack()
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        if (container.sessionManager.session.value?.userId == ownerId && navController.currentBackStackEntry == entry) {
+                            android.widget.Toast.makeText(app, "Data tersimpan, tetapi foto gagal disimpan. Edit foto kembali.", android.widget.Toast.LENGTH_LONG).show()
+                            vm.resetActionStatus()
+                            navigateBack()
+                        }
+                    }
+                    finally { photoBusy = false }
+                }
+            }
 
             TambahTargetTabunganScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                }
+                isSaving = state.isSaving || photoBusy || (state.isCreateSuccess && photoError == null),
+                backendReady = true,
+                errorMessage = photoError ?: state.errorMessage,
+                photoProvider = { uri -> LocalPhotoPainter(ownerId, uri) { photoManager.loadPhoto(Uri.parse(uri)) } },
+                onBackClick = { if (!state.isSaving && !photoBusy) navigateBack() },
+                onSaveClick = { form -> if (!state.isCreateSuccess) { pending = form; vm.createSavingsGoal(form.name, form.targetAmount, form.targetDate) } }
             )
         }
 
-        // ==============================================
-        // DETAIL TARGET TABUNGAN
-        // ==============================================
+        composable(route = DestinasiDetailTargetTabungan.routeWithArgs,
+            arguments = listOf(navArgument(DestinasiDetailTargetTabungan.idArg) { type = NavType.LongType })) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val goalId = entry.arguments?.getLong(DestinasiDetailTargetTabungan.idArg)?.takeIf { it > 0L } ?: return@composable
+            val vm: SavingsGoalViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "detailtargettabungan-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val photoManager = remember(ownerId) { LocalPhotoManager(app) }
+            var photoError by remember(ownerId) { mutableStateOf<String?>(null) }
+            var photoBusy by remember(ownerId) { mutableStateOf(false) }
 
-        composable(
-            route =
-                DestinasiDetailTargetTabungan.routeWithArgs,
+            var photoVersion by remember(ownerId) { mutableIntStateOf(0) }
+            LifecycleResumeEffect(ownerId) {
+                photoVersion++
+                vm.loadSavingsGoalDetail(goalId)
+                onPauseOrDispose { }
+            }
 
-            arguments = listOf(
+            val goal = state.selectedGoal?.toOwnedGoal(ownerId)?.takeIf { it.id == goalId }
+            val photo = LocalPhotoPainter(ownerId, goal?.id to photoVersion) {
+                goal?.let { photoManager.getSavingsPhoto(ownerId, it.id) }?.let { photoManager.loadPhoto(it) }
+            }
 
-                navArgument(
-                    DestinasiDetailTargetTabungan.idArg
-                ) {
-                    type = NavType.LongType
+            LaunchedEffect(state.isDeleteSuccess, state.isDeleting, route) {
+                if (state.isDeleteSuccess && !(state.isDeleting) && navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    try { photoManager.deleteSavingsPhoto(ownerId, goalId) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { }
+                    vm.resetActionStatus()
+                    navigateBack()
                 }
-            )
-
-        ) { backStackEntry ->
-            if (session == null) return@composable
-
-            val goalId =
-                backStackEntry.arguments?.getLong(
-                    DestinasiDetailTargetTabungan.idArg
-                ) ?: return@composable
+            }
 
             DetailTargetTabunganScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onEditClick = {
-
-                    navigateTo(
-                        DestinasiEditTargetTabungan
-                            .createRoute(goalId)
-                    )
-                }
+                goal = goal,
+                photo = photo,
+                isLoading = state.isDetailLoading,
+                isDeleting = state.isDeleting,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { if (!state.isDeleting) navigateBack() },
+                onEditClick = { navigateTo(DestinasiEditTargetTabungan.createRoute(it)) },
+                onDeleteClick = vm::deleteSavingsGoal,
+                onRetry = { vm.loadSavingsGoalDetail(goalId) }
             )
         }
 
-        // ==============================================
-        // EDIT TARGET TABUNGAN
-        // ==============================================
+        composable(route = DestinasiEditTargetTabungan.routeWithArgs,
+            arguments = listOf(navArgument(DestinasiEditTargetTabungan.idArg) { type = NavType.LongType })) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val goalId = entry.arguments?.getLong(DestinasiEditTargetTabungan.idArg)?.takeIf { it > 0L } ?: return@composable
+            val vm: SavingsGoalViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "edittargettabungan-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val photoManager = remember(ownerId) { LocalPhotoManager(app) }
+            var photoError by remember(ownerId) { mutableStateOf<String?>(null) }
+            var photoBusy by remember(ownerId) { mutableStateOf(false) }
+            var pending by remember(ownerId) { mutableStateOf<SavingsGoalFormData?>(null) }
 
-        composable(
-            route =
-                DestinasiEditTargetTabungan.routeWithArgs,
+            LifecycleResumeEffect(ownerId) {
+                if (vm.uiState.value.selectedGoal == null) vm.loadSavingsGoalDetail(goalId)
+                onPauseOrDispose { }
+            }
 
-            arguments = listOf(
+            val goal = state.selectedGoal?.toOwnedGoal(ownerId)?.takeIf { it.id == goalId }
+            val photo = LocalPhotoPainter(ownerId, goal?.id) {
+                goal?.let { photoManager.getSavingsPhoto(ownerId, it.id) }?.let { photoManager.loadPhoto(it) }
+            }
 
-                navArgument(
-                    DestinasiEditTargetTabungan.idArg
-                ) {
-                    type = NavType.LongType
+            val savedId = state.selectedGoal?.toOwnedGoal(ownerId)?.id
+            LaunchedEffect(state.isUpdateSuccess, state.isSaving, savedId, route) {
+                if (state.isUpdateSuccess && !state.isSaving && savedId != null &&
+                    navController.currentBackStackEntry == entry && container.sessionManager.session.value?.userId == ownerId) {
+                    photoBusy = true
+                    try {
+                        pending?.let { form ->
+                            if (form.photoUri != null) photoManager.saveSavingsPhoto(ownerId, savedId, Uri.parse(form.photoUri))
+                            else if (form.removeExistingPhoto) photoManager.deleteSavingsPhoto(ownerId, savedId)
+                        }
+                        vm.resetActionStatus()
+                        if (container.sessionManager.session.value?.userId == ownerId) navigateBack()
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        if (container.sessionManager.session.value?.userId == ownerId && navController.currentBackStackEntry == entry) {
+                            android.widget.Toast.makeText(app, "Data tersimpan, tetapi foto gagal disimpan. Edit foto kembali.", android.widget.Toast.LENGTH_LONG).show()
+                            vm.resetActionStatus()
+                            navigateBack()
+                        }
+                    }
+                    finally { photoBusy = false }
                 }
-            )
-
-        ) {
-            if (session == null) return@composable
+            }
 
             EditTargetTabunganScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                }
+                goal = goal,
+                existingPhoto = photo,
+                isLoading = state.isDetailLoading,
+                isSaving = state.isSaving || photoBusy || (state.isUpdateSuccess && photoError == null),
+                backendReady = true,
+                errorMessage = photoError ?: state.errorMessage,
+                photoProvider = { uri -> LocalPhotoPainter(ownerId, uri) { photoManager.loadPhoto(Uri.parse(uri)) } },
+                onBackClick = { if (!state.isSaving && !photoBusy) navigateBack() },
+                onUpdateClick = { id, form -> if (!state.isUpdateSuccess) { pending = form; vm.updateSavingsGoal(id, form.name, form.targetAmount, form.savedAmount, form.targetDate) } },
+                onRetry = { vm.loadSavingsGoalDetail(goalId) }
             )
         }
 
-        // ==============================================
-        // DAFTAR ANGGARAN
-        // ==============================================
+        composable(DestinasiAnggaran.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: BudgetViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "anggaran-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
 
-        composable(DestinasiAnggaran.route) {
-            if (session == null) return@composable
+            LifecycleResumeEffect(ownerId) {
+                vm.refreshBudgets()
+                onPauseOrDispose { }
+            }
 
             AnggaranScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onAddClick = { month, year ->
-
-                    navigateTo(
-                        DestinasiTambahAnggaran
-                            .createRoute(month, year)
-                    )
-                },
-
-                onDetailClick = { id ->
-
-                    navigateTo(
-                        DestinasiDetailAnggaran
-                            .createRoute(id)
-                    )
-                },
-
-                onEditClick = { id ->
-
-                    navigateTo(
-                        DestinasiEditAnggaran
-                            .createRoute(id)
-                    )
-                }
+                budgets = state.budgets.mapNotNull { it.toOwnedBudget(ownerId) },
+                initialMonth = state.selectedMonth,
+                initialYear = state.selectedYear,
+                isLoading = state.isLoading,
+                isDeleting = state.isDeleting,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { navigateBack() },
+                onAddClick = { month, year -> navigateTo(DestinasiTambahAnggaran.createRoute(month, year)) },
+                onDetailClick = { navigateTo(DestinasiDetailAnggaran.createRoute(it)) },
+                onEditClick = { navigateTo(DestinasiEditAnggaran.createRoute(it)) },
+                onDeleteClick = vm::deleteBudget,
+                onPeriodChanged = vm::changePeriod,
+                onRetry = vm::refreshBudgets
             )
         }
 
-        // ==============================================
-        // TAMBAH ANGGARAN
-        // ==============================================
+        composable(route = DestinasiTambahAnggaran.routeWithArgs, arguments = listOf(
+            navArgument(DestinasiTambahAnggaran.monthArg) { type = NavType.IntType },
+            navArgument(DestinasiTambahAnggaran.yearArg) { type = NavType.IntType })) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val month = entry.arguments?.getInt(DestinasiTambahAnggaran.monthArg) ?: YearMonth.now().monthValue
+            val year = entry.arguments?.getInt(DestinasiTambahAnggaran.yearArg) ?: YearMonth.now().year
+            val vm: BudgetViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tambahanggaran-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val categoryVm: CategoryViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "budget-categories-$ownerId", factory = factory)
+            val categoryState by categoryVm.uiState.collectAsStateWithLifecycle()
 
-        composable(
-            route = DestinasiTambahAnggaran.routeWithArgs,
+            LifecycleResumeEffect(ownerId) {
+                categoryVm.loadCategories(query = "", type = "expense")
+                vm.loadBudgets(month = month, year = year)
+                onPauseOrDispose { }
+            }
 
-            arguments = listOf(
-
-                navArgument(
-                    DestinasiTambahAnggaran.monthArg
-                ) {
-                    type = NavType.IntType
-                },
-
-                navArgument(
-                    DestinasiTambahAnggaran.yearArg
-                ) {
-                    type = NavType.IntType
+            LaunchedEffect(state.isCreateSuccess, state.isSaving, route) {
+                if (state.isCreateSuccess && !(state.isSaving) && navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
+                    navigateBack()
                 }
-            )
-
-        ) { backStackEntry ->
-            if (session == null) return@composable
-
-            val currentPeriod = YearMonth.now()
-
-            val month =
-                backStackEntry.arguments?.getInt(
-                    DestinasiTambahAnggaran.monthArg
-                ) ?: currentPeriod.monthValue
-
-            val year =
-                backStackEntry.arguments?.getInt(
-                    DestinasiTambahAnggaran.yearArg
-                ) ?: currentPeriod.year
+            }
 
             TambahAnggaranScreen(
-                initialMonth = month.coerceIn(1, 12),
-
-                initialYear = year.coerceIn(1900, 9999),
-
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onCategoryClick = {
-
-                    navigateTo(
-                        DestinasiKategori.route
-                    )
-                }
+                initialMonth = month,
+                initialYear = year,
+                categories = categoryState.categories.mapNotNull { it.toOwnedCategory(ownerId) }.filter { it.type == "expense" },
+                budgets = state.budgets.mapNotNull { it.toOwnedBudget(ownerId) },
+                isLoading = state.isLoading || state.isDetailLoading || categoryState.isLoading,
+                isSaving = state.isSaving,
+                backendReady = true,
+                errorMessage = state.errorMessage ?: categoryState.errorMessage,
+                onBackClick = { if (!state.isSaving) navigateBack() },
+                onCategoryClick = { if (!state.isSaving) navigateTo(DestinasiKategori.route) },
+                onRetry = { categoryVm.loadCategories(query = "", type = "expense"); vm.loadBudgets(month = month, year = year) },
+                onSaveClick = { vm.createBudget(it.categoryId, it.limitAmount, it.month, it.year) }
             )
         }
 
-        // ==============================================
-        // DETAIL ANGGARAN
-        // ==============================================
+        composable(route = DestinasiDetailAnggaran.routeWithArgs,
+            arguments = listOf(navArgument(DestinasiDetailAnggaran.idArg) { type = NavType.LongType })) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val budgetId = entry.arguments?.getLong(DestinasiDetailAnggaran.idArg)?.takeIf { it > 0L } ?: return@composable
+            val vm: BudgetViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "detailanggaran-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
 
-        composable(
-            route = DestinasiDetailAnggaran.routeWithArgs,
+            LifecycleResumeEffect(ownerId) {
+                vm.loadBudgetDetail(budgetId)
+                onPauseOrDispose { }
+            }
 
-            arguments = listOf(
+            val budget = state.selectedBudget?.toOwnedBudget(ownerId)?.takeIf { it.id == budgetId }
 
-                navArgument(
-                    DestinasiDetailAnggaran.idArg
-                ) {
-                    type = NavType.LongType
+            LaunchedEffect(state.isDeleteSuccess, state.isDeleting, route) {
+                if (state.isDeleteSuccess && !(state.isDeleting) && navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
+                    navigateBack()
                 }
-            )
-
-        ) { backStackEntry ->
-            if (session == null) return@composable
-
-            val budgetId =
-                backStackEntry.arguments?.getLong(
-                    DestinasiDetailAnggaran.idArg
-                ) ?: return@composable
+            }
 
             DetailAnggaranScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onEditClick = {
-
-                    navigateTo(
-                        DestinasiEditAnggaran
-                            .createRoute(budgetId)
-                    )
-                }
+                budget = budget,
+                isLoading = state.isDetailLoading,
+                isDeleting = state.isDeleting,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { if (!state.isDeleting) navigateBack() },
+                onEditClick = { navigateTo(DestinasiEditAnggaran.createRoute(it)) },
+                onDeleteClick = vm::deleteBudget,
+                onRetry = { vm.loadBudgetDetail(budgetId) }
             )
         }
 
-        // ==============================================
-        // EDIT ANGGARAN
-        // ==============================================
+        composable(route = DestinasiEditAnggaran.routeWithArgs,
+            arguments = listOf(navArgument(DestinasiEditAnggaran.idArg) { type = NavType.LongType })) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val budgetId = entry.arguments?.getLong(DestinasiEditAnggaran.idArg)?.takeIf { it > 0L } ?: return@composable
+            val vm: BudgetViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "editanggaran-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val categoryVm: CategoryViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "budget-categories-$ownerId", factory = factory)
+            val categoryState by categoryVm.uiState.collectAsStateWithLifecycle()
 
-        composable(
-            route = DestinasiEditAnggaran.routeWithArgs,
+            LifecycleResumeEffect(ownerId) {
+                categoryVm.loadCategories(query = "", type = "expense")
+                if (vm.uiState.value.selectedBudget == null) vm.loadBudgetDetail(budgetId)
+                onPauseOrDispose { }
+            }
 
-            arguments = listOf(
+            val budget = state.selectedBudget?.toOwnedBudget(ownerId)?.takeIf { it.id == budgetId }
 
-                navArgument(
-                    DestinasiEditAnggaran.idArg
-                ) {
-                    type = NavType.LongType
+            LaunchedEffect(budget?.month, budget?.year) {
+                budget?.let { vm.loadBudgets(month = it.month, year = it.year) }
+            }
+
+            LaunchedEffect(state.isUpdateSuccess, state.isSaving, route) {
+                if (state.isUpdateSuccess && !(state.isSaving) && navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
+                    navigateBack()
                 }
-            )
-
-        ) {
-            if (session == null) return@composable
+            }
 
             EditAnggaranScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onCategoryClick = {
-
-                    navigateTo(
-                        DestinasiKategori.route
-                    )
-                }
+                budget = budget,
+                categories = categoryState.categories.mapNotNull { it.toOwnedCategory(ownerId) }.filter { it.type == "expense" },
+                budgets = state.budgets.mapNotNull { it.toOwnedBudget(ownerId) },
+                isLoading = state.isLoading || state.isDetailLoading || categoryState.isLoading,
+                isSaving = state.isSaving,
+                backendReady = true,
+                errorMessage = state.errorMessage ?: categoryState.errorMessage,
+                onBackClick = { if (!state.isSaving) navigateBack() },
+                onCategoryClick = { if (!state.isSaving) navigateTo(DestinasiKategori.route) },
+                onRetry = { categoryVm.loadCategories(query = "", type = "expense"); vm.loadBudgetDetail(budgetId); vm.refreshBudgets() },
+                onUpdateClick = { id, f -> vm.updateBudget(id, f.categoryId, f.limitAmount, f.month, f.year) }
             )
         }
 
-        // ==============================================
-        // DAFTAR TAGIHAN
-        // ==============================================
+        composable(DestinasiTagihan.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: BillViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tagihan-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
 
-        composable(DestinasiTagihan.route) {
-            if (session == null) return@composable
+            LifecycleResumeEffect(ownerId) {
+                vm.resetFilters()
+                onPauseOrDispose { }
+            }
 
             TagihanScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onAddClick = {
-
-                    navigateTo(
-                        DestinasiTambahTagihan.route
-                    )
-                },
-
-                onDetailClick = { id ->
-
-                    navigateTo(
-                        DestinasiDetailTagihan
-                            .createRoute(id)
-                    )
-                },
-
-                onEditClick = { id ->
-
-                    navigateTo(
-                        DestinasiEditTagihan
-                            .createRoute(id)
-                    )
-                }
+                bills = state.bills.mapNotNull { it.toOwnedBill(ownerId) },
+                isLoading = state.isLoading,
+                isDeleting = state.isDeleting,
+                isUpdatingStatus = state.isUpdatingStatus,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { navigateBack() },
+                onAddClick = { navigateTo(DestinasiTambahTagihan.route) },
+                onDetailClick = { navigateTo(DestinasiDetailTagihan.createRoute(it)) },
+                onEditClick = { navigateTo(DestinasiEditTagihan.createRoute(it)) },
+                onDeleteClick = vm::deleteBill,
+                onStatusChange = vm::updateBillStatus,
+                onRetry = vm::refreshBills
             )
         }
 
-        // ==============================================
-        // TAMBAH TAGIHAN
-        // ==============================================
+        composable(DestinasiTambahTagihan.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: BillViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "tambahtagihan-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
 
-        composable(DestinasiTambahTagihan.route) {
-            if (session == null) return@composable
+            LaunchedEffect(state.isCreateSuccess, state.isSaving, route) {
+                if (state.isCreateSuccess && !(state.isSaving) && navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
+                    navigateBack()
+                }
+            }
 
             TambahTagihanScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                }
+                isSaving = state.isSaving,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { if (!state.isSaving) navigateBack() },
+                onSaveClick = { vm.createBill(it.name, it.amount, it.dueDate, it.notes) }
             )
         }
 
-        // ==============================================
-        // DETAIL TAGIHAN
-        // ==============================================
+        composable(route = DestinasiDetailTagihan.routeWithArgs,
+            arguments = listOf(navArgument(DestinasiDetailTagihan.idArg) { type = NavType.LongType })) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val billId = entry.arguments?.getLong(DestinasiDetailTagihan.idArg)?.takeIf { it > 0L } ?: return@composable
+            val vm: BillViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "detailtagihan-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
 
-        composable(
-            route = DestinasiDetailTagihan.routeWithArgs,
+            LifecycleResumeEffect(ownerId) {
+                vm.loadBillDetail(billId)
+                onPauseOrDispose { }
+            }
 
-            arguments = listOf(
+            val bill = state.selectedBill?.toOwnedBill(ownerId)?.takeIf { it.id == billId }
 
-                navArgument(
-                    DestinasiDetailTagihan.idArg
-                ) {
-                    type = NavType.LongType
+            LaunchedEffect(state.isDeleteSuccess, state.isDeleting, route) {
+                if (state.isDeleteSuccess && !(state.isDeleting) && navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
+                    navigateBack()
                 }
-            )
-
-        ) { backStackEntry ->
-            if (session == null) return@composable
-
-            val billId =
-                backStackEntry.arguments?.getLong(
-                    DestinasiDetailTagihan.idArg
-                ) ?: return@composable
+            }
 
             DetailTagihanScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                },
-
-                onEditClick = {
-
-                    navigateTo(
-                        DestinasiEditTagihan
-                            .createRoute(billId)
-                    )
-                }
+                bill = bill,
+                isLoading = state.isDetailLoading,
+                isDeleting = state.isDeleting,
+                isUpdatingStatus = state.isUpdatingStatus,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { if (!state.isDeleting && !state.isUpdatingStatus) navigateBack() },
+                onEditClick = { navigateTo(DestinasiEditTagihan.createRoute(it)) },
+                onDeleteClick = vm::deleteBill,
+                onStatusChange = vm::updateBillStatus,
+                onRetry = { vm.loadBillDetail(billId) }
             )
         }
 
-        // ==============================================
-        // EDIT TAGIHAN
-        // ==============================================
+        composable(route = DestinasiEditTagihan.routeWithArgs,
+            arguments = listOf(navArgument(DestinasiEditTagihan.idArg) { type = NavType.LongType })) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val billId = entry.arguments?.getLong(DestinasiEditTagihan.idArg)?.takeIf { it > 0L } ?: return@composable
+            val vm: BillViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "edittagihan-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
 
-        composable(
-            route = DestinasiEditTagihan.routeWithArgs,
+            LifecycleResumeEffect(ownerId) {
+                vm.loadBillDetail(billId)
+                onPauseOrDispose { }
+            }
 
-            arguments = listOf(
+            val bill = state.selectedBill?.toOwnedBill(ownerId)?.takeIf { it.id == billId }
 
-                navArgument(
-                    DestinasiEditTagihan.idArg
-                ) {
-                    type = NavType.LongType
+            LaunchedEffect(state.isUpdateSuccess, state.isSaving, route) {
+                if (state.isUpdateSuccess && !(state.isSaving) && navController.currentBackStackEntry == entry &&
+                    container.sessionManager.session.value?.userId == ownerId) {
+                    vm.resetActionStatus()
+                    navigateBack()
                 }
-            )
-
-        ) {
-            if (session == null) return@composable
+            }
 
             EditTagihanScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                }
+                bill = bill,
+                isLoading = state.isDetailLoading,
+                isSaving = state.isSaving,
+                backendReady = true,
+                errorMessage = state.errorMessage,
+                onBackClick = { if (!state.isSaving) navigateBack() },
+                onUpdateClick = { id, f -> vm.updateBill(id, f.name, f.amount, f.dueDate, f.status, f.notes) },
+                onRetry = { vm.loadBillDetail(billId) }
             )
         }
 
-        // ==============================================
-        // PROFIL
-        // ==============================================
+        composable(DestinasiProfil.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: ProfileViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "profil-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val photoManager = remember(ownerId) { LocalPhotoManager(app) }
+            var photoVersion by remember(ownerId) { mutableIntStateOf(0) }
 
-        composable(DestinasiProfil.route) {
-            if (session == null) return@composable
+            LifecycleResumeEffect(ownerId) {
+                vm.refreshProfile()
+                photoVersion++
+                onPauseOrDispose { }
+            }
+
+            val profile = state.profile?.toOwnedProfile(ownerId)
+            val photo = LocalPhotoPainter(ownerId, photoVersion) {
+                photoManager.getProfilePhoto(ownerId)?.let { photoManager.loadPhoto(it) }
+            }
 
             ProfilScreen(
-                onEditClick = {
-
-                    navigateTo(
-                        DestinasiEditProfil.route
-                    )
-                },
-
+                profile = profile,
+                photo = photo,
+                isLoading = state.isLoading,
                 isLoggingOut = authState.isLoading,
-                errorMessage = authState.errorMessage,
+                errorMessage = authState.errorMessage ?: state.errorMessage,
+                onEditClick = { navigateTo(DestinasiEditProfil.route) },
                 onLogoutClick = authViewModel::logout,
-
-                onHomeClick = {
-
-                    navigateMain(
-                        DestinasiDashboard.route
-                    )
-                },
-
-                onTransactionsClick = {
-
-                    navigateMain(
-                        DestinasiTransaksi.route
-                    )
-                },
-
-                onPlanClick = {
-
-                    navigateMain(
-                        DestinasiRencana.route
-                    )
-                }
+                onHomeClick = { navigateMain(DestinasiDashboard.route) },
+                onTransactionsClick = { navigateMain(DestinasiTransaksi.route) },
+                onPlanClick = { navigateMain(DestinasiRencana.route) },
+                onRetry = vm::refreshProfile
             )
         }
 
-        // ==============================================
-        // EDIT PROFIL
-        // ==============================================
+        composable(DestinasiEditProfil.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: ProfileViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "editprofil-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val photoManager = remember(ownerId) { LocalPhotoManager(app) }
+            var photoError by remember(ownerId) { mutableStateOf<String?>(null) }
+            var photoBusy by remember(ownerId) { mutableStateOf(false) }
+            var pending by remember(ownerId) { mutableStateOf<ProfileFormData?>(null) }
 
-        composable(DestinasiEditProfil.route) {
-            if (session == null) return@composable
+            LifecycleResumeEffect(ownerId) {
+                if (vm.uiState.value.profile == null) vm.loadProfile()
+                onPauseOrDispose { }
+            }
+
+            val profile = state.profile?.toOwnedProfile(ownerId)
+            val photo = LocalPhotoPainter(ownerId, "profile") {
+                photoManager.getProfilePhoto(ownerId)?.let { photoManager.loadPhoto(it) }
+            }
+            LaunchedEffect(state.isUpdateSuccess, state.isSaving, route) {
+                if (state.isUpdateSuccess && !state.isSaving && profile != null &&
+                    navController.currentBackStackEntry == entry && container.sessionManager.session.value?.userId == ownerId) {
+                    photoBusy = true
+                    try {
+                        // Jangan menimpa token atau sesi akun lain.
+                        val current = container.sessionManager.session.value
+                        if (current?.userId == ownerId) {
+                            container.sessionManager.updateProfile(current, profile.name, profile.email)
+                        }
+                        pending?.let { f ->
+                            if (f.photoUri != null) photoManager.saveProfilePhoto(ownerId, Uri.parse(f.photoUri))
+                            else if (f.removeExistingPhoto) photoManager.deleteProfilePhoto(ownerId)
+                        }
+                        vm.resetActionStatus()
+                        if (container.sessionManager.session.value?.userId == ownerId) navigateBack()
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        if (container.sessionManager.session.value?.userId == ownerId && navController.currentBackStackEntry == entry) {
+                            android.widget.Toast.makeText(app, "Profil tersimpan di server, tetapi penyimpanan lokal gagal. Edit profil kembali.", android.widget.Toast.LENGTH_LONG).show()
+                            vm.resetActionStatus()
+                            navigateBack()
+                        }
+                    }
+                    finally { photoBusy = false }
+                }
+            }
 
             EditProfilScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                }
+                profile = profile,
+                existingPhoto = photo,
+                isLoading = state.isLoading,
+                isSaving = state.isSaving || photoBusy || (state.isUpdateSuccess && photoError == null),
+                backendReady = true,
+                errorMessage = photoError ?: state.errorMessage,
+                photoProvider = { uri -> LocalPhotoPainter(ownerId, uri) { photoManager.loadPhoto(Uri.parse(uri)) } },
+                onBackClick = { if (!state.isSaving && !photoBusy) navigateBack() },
+                onSaveClick = { f -> if (!state.isUpdateSuccess) { pending = f; vm.updateProfile(f.name, f.email) } },
+                onRetry = vm::refreshProfile
             )
         }
 
-        // ==============================================
-        // LAPORAN KEUANGAN
-        // ==============================================
+        composable(DestinasiLaporan.route) { entry ->
+            val ownerId = session?.userId ?: return@composable
+            val vm: ReportViewModel = viewModel(viewModelStoreOwner = entry,
+                key = "laporan-$ownerId", factory = factory)
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val manager = remember(ownerId) { ReportFileManager(app) }
+            val scope = rememberCoroutineScope()
+            var localReport by remember(ownerId) { mutableStateOf<LocalReportUiData?>(null) }
+            var exporting by remember(ownerId) { mutableStateOf(false) }
+            var reading by remember(ownerId) { mutableStateOf(false) }
+            var fileError by remember(ownerId) { mutableStateOf<String?>(null) }
+            var fileSuccess by remember(ownerId) { mutableStateOf<String?>(null) }
 
-        composable(DestinasiLaporan.route) {
-            if (session == null) return@composable
+            LifecycleResumeEffect(ownerId) {
+                vm.refreshReport()
+                onPauseOrDispose { }
+            }
 
             LaporanScreen(
-                backendReady = false,
-
-                onBackClick = {
-                    navigateBack()
-                }
+                report = if (state.isLoaded && state.ownerId == ownerId) ReportUiData(state.month, state.year, state.totalIncome, state.totalExpense, state.transactionCount) else null,
+                localReport = localReport,
+                initialMonth = state.month,
+                initialYear = state.year,
+                isLoading = state.isLoading,
+                isExporting = exporting,
+                isReading = reading,
+                backendReady = true,
+                errorMessage = fileError ?: state.errorMessage,
+                successMessage = fileSuccess,
+                onBackClick = { if (!exporting && !reading) navigateBack() },
+                onPeriodChanged = { month, year -> fileError = null; fileSuccess = null; vm.changePeriod(month, year) },
+                onExportFile = { uri, format, month, year ->
+                    if (!exporting && !reading) {
+                        val raw = vm.getTransactionsForExport(month, year)
+                        val items = raw?.mapNotNull { it.toOwnedTransaction(ownerId) }
+                        if (raw == null || items == null || items.size != raw.size || items.isEmpty() || container.sessionManager.session.value?.userId != ownerId) {
+                            fileError = "Data laporan belum tersedia atau tidak valid. Muat ulang laporan."
+                        } else {
+                            exporting = true; fileError = null; fileSuccess = null
+                            scope.launch {
+                                try {
+                                    if (container.sessionManager.session.value?.userId == ownerId) {
+                                        manager.exportReport(uri, format, month, year, items)
+                                        if (container.sessionManager.session.value?.userId == ownerId) fileSuccess = "Laporan berhasil disimpan."
+                                    }
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { fileError = "Laporan gagal disimpan." }
+                                finally { exporting = false }
+                            }
+                        }
+                    }
+                },
+                onReadFile = { uri ->
+                    if (!reading && !exporting) {
+                        reading = true; fileError = null; fileSuccess = null; localReport = null
+                        scope.launch {
+                            try {
+                                val result = manager.readReport(uri)
+                                if (container.sessionManager.session.value?.userId == ownerId) localReport = result
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { fileError = "File laporan gagal dibaca." }
+                            finally { reading = false }
+                        }
+                    }
+                },
+                onCloseReport = { localReport = null },
+                onRetry = { fileError = null; fileSuccess = null; vm.refreshReport() }
             )
         }
     }
@@ -1174,4 +1340,46 @@ private fun TransactionDto.toOwnedTransaction(ownerId: Long): TransactionUiItem?
     if (type !in listOf("income", "expense")) return null
     return TransactionUiItem(txId, catId, categoryName, type, nominal,
         transactionDate, description.orEmpty())
+}
+
+
+@Composable
+private fun LocalPhotoPainter(ownerId: Long, photoKey: Any?, load: suspend () -> Bitmap?): Painter? {
+    // key membuang state gambar lama secara langsung ketika akun/ID berubah.
+    return androidx.compose.runtime.key(ownerId, photoKey) {
+        val bitmap by produceState<Bitmap?>(null, ownerId, photoKey) {
+            value = try { load() } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        }
+        remember(bitmap) { bitmap?.let { BitmapPainter(it.asImageBitmap()) } }
+    }
+}
+
+private fun SavingsGoalDto.toOwnedGoal(ownerId: Long): SavingsGoalUiItem? {
+    if (userId.toLongOrNull() != ownerId) return null
+    val goalId = id.toLongOrNull()?.takeIf { it > 0L } ?: return null
+    val target = targetAmount.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return null
+    val saved = currentAmount.toBigDecimalOrNull()?.takeIf { it.signum() >= 0 } ?: return null
+    return SavingsGoalUiItem(goalId, goalName, target, saved, targetDate)
+}
+
+private fun BudgetDto.toOwnedBudget(ownerId: Long): BudgetUiItem? {
+    if (userId.toLongOrNull() != ownerId || month !in 1..12 || year !in 1900..9999) return null
+    val budgetId = id.toLongOrNull()?.takeIf { it > 0L } ?: return null
+    val catId = categoryId.toLongOrNull()?.takeIf { it > 0L } ?: return null
+    val limit = limitAmount.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return null
+    val used = usedAmount.toBigDecimalOrNull()?.takeIf { it.signum() >= 0 } ?: return null
+    return BudgetUiItem(budgetId, catId, categoryName, limit, used, month, year)
+}
+
+private fun BillDto.toOwnedBill(ownerId: Long): BillUiItem? {
+    if (userId.toLongOrNull() != ownerId || status !in listOf("belum_lunas", "lunas")) return null
+    val billId = id.toLongOrNull()?.takeIf { it > 0L } ?: return null
+    val nominal = amount.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return null
+    return BillUiItem(billId, billName, nominal, dueDate, status, notes)
+}
+
+private fun ProfileDto.toOwnedProfile(ownerId: Long): ProfileUiData? {
+    if (id.toLongOrNull() != ownerId) return null
+    return ProfileUiData(ownerId, name, email)
 }

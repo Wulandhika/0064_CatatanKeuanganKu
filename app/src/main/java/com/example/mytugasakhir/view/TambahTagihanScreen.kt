@@ -53,7 +53,8 @@ data class BillFormData(
     val name: String,
     val amount: BigDecimal,
     val dueDate: String,
-    val status: String = "belum_lunas"
+    val status: String = "belum_lunas",
+    val notes: String? = null
 )
 
 // ======================================================
@@ -121,6 +122,8 @@ internal fun BillFormScreen(
                 ?: LocalDate.now().toString()
         )
     }
+
+    var notes by rememberSaveable(billKey) { mutableStateOf(initialBill?.notes.orEmpty()) }
 
     var status by rememberSaveable(billKey) {
         mutableStateOf(
@@ -258,7 +261,8 @@ internal fun BillFormScreen(
                 name = cleanName,
                 amount = finalAmount,
                 dueDate = finalDate.toString(),
-                status = finalStatus
+                status = finalStatus,
+                notes = notes.trim().takeIf { it.isNotEmpty() }
             )
         )
     }
@@ -489,6 +493,16 @@ internal fun BillFormScreen(
                 }
             )
 
+            Spacer(Modifier.height(20.dp))
+
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { if (it.length <= 255) notes = it },
+                label = { Text("Catatan (Opsional)") },
+                enabled = formEnabled,
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = 4
+            )
             Spacer(Modifier.height(20.dp))
 
             // ==========================================
