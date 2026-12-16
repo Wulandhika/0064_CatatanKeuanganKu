@@ -4,13 +4,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.mytugasakhir.ui.theme.CatatanKeuanganKuTheme
 import com.example.mytugasakhir.uicontroller.NavigasiApp
+import com.example.mytugasakhir.viewmodel.AuthViewModel
+import com.example.mytugasakhir.viewmodel.ViewModelFactory
 
 class MainActivity : ComponentActivity() {
 
@@ -19,25 +19,24 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
 
+        val app = application as CatatanKeuanganApplication
+        val container = app.container
+
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF2563EB),
-                    secondary = Color(0xFF00BFFF),
-                    tertiary = Color(0xFF8B5CF6),
-                    background = Color(0xFF070D19),
-                    surface = Color(0xFF12243D),
-                    onBackground = Color.White,
-                    onSurface = Color.White,
-                    error = Color(0xFFEF4444)
+
+            val factory = remember(container) {
+                ViewModelFactory(container)
+            }
+
+            val authViewModel: AuthViewModel = viewModel(
+                factory = factory
+            )
+
+            CatatanKeuanganKuTheme {
+
+                NavigasiApp(
+                    modifier = Modifier
                 )
-            ) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    NavigasiApp()
-                }
             }
         }
     }
